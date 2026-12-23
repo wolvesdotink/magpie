@@ -14,7 +14,6 @@ const {
   loadingModel,
   transitionSource,
   recordingGeneration,
-  amplitude,
   partialText,
   error,
   showError,
@@ -54,7 +53,7 @@ watch(loadingModel, (isLoading, was) => {
     <div class="pill-stack">
       <Transition :name="pillTransitionName" @after-enter="onAfterEnter">
         <div v-if="recording" :key="'recording-' + recordingGeneration" class="pill-outer">
-          <RecordingPill :amplitude="amplitude" :generation="recordingGeneration" />
+          <RecordingPill :generation="recordingGeneration" />
         </div>
         <div v-else-if="processing" key="processing" class="pill-outer">
           <TranscribingPill

@@ -124,10 +124,18 @@ pub async fn start_recording(
         });
     }
 
-    if languages.target.is_some() {
+    // Same for the language model, which cleanup and translation both need
+    // right after speech ends. For translation also evaluate the
+    // instructions now, so the first caption doesn't wait for them.
+    let self_correction = lock_or_recover(&state.settings).self_correction;
+    if languages.target.is_some() || self_correction {
         let preload_state = state_arc.clone();
+        let target = languages.target.clone();
         tauri::async_runtime::spawn_blocking(move || {
             crate::model_loading::ensure_correction_loaded(&preload_state);
+            if let Some(target) = target {
+                crate::model_loading::warm_up_translation(&preload_state, &target);
+            }
         });
     }
 
@@ -365,6 +373,11 @@ pub async fn stop_recording(
                 Ok(out) => {
                     let raw_text = out.text;
                     let duration_ms = out.duration_ms;
+                    // Speech that is already in the target language needs no
+                    // translation pass. Dropping the target here also gives
+                    // it the normal formatting and vocabulary learning.
+                    let translation_language = translation_language
+                        .filter(|target| out.language.as_deref() != Some(target.as_str()));
                     // Post-process with style-resolved formatting + custom rules.
                     let filler_words = {
                         let settings = lock_or_recover(&state_arc.settings);
@@ -443,10 +456,10 @@ pub async fn stop_recording(
                             crate::model_loading::ensure_correction_loaded(&state_arc);
 
                             let backend_guard = lock_or_recover(&state_arc.llama_backend);
-                            let model_guard = lock_or_recover(&state_arc.correction_model);
+                            let mut model_guard = lock_or_recover(&state_arc.correction_model);
 
-                            if let (Some(ref backend), Some(ref model)) =
-                                (&*backend_guard, &*model_guard)
+                            if let (Some(backend), Some(model)) =
+                                (backend_guard.as_ref(), model_guard.as_mut())
                             {
                                 // Compose the final system prompt. If the style
                                 // carries writing samples, augment whichever
@@ -532,8 +545,8 @@ pub async fn stop_recording(
                             events::emit_event(&app_clone, event_names::TRANSLATION_STARTED, ());
                             crate::model_loading::ensure_correction_loaded(&state_arc);
                             let backend = lock_or_recover(&state_arc.llama_backend);
-                            let model = lock_or_recover(&state_arc.correction_model);
-                            let translated = match (&*backend, &*model) {
+                            let mut model = lock_or_recover(&state_arc.correction_model);
+                            let translated = match (backend.as_ref(), model.as_mut()) {
                                 (Some(backend), Some(model)) => {
                                     correction::engine::translate_transcription(
                                         backend,
@@ -585,30 +598,6 @@ pub async fn stop_recording(
                             *last = text.clone();
                         }
 
-                        // Append to on-disk history (best-effort; never blocks
-                        // the paste). Two scopes so neither guard is held
-                        // across the next lock or the paste call — keeps the
-                        // settings → history ordering on rank 1 → rank 7.5.
-                        // Skip entirely when the user has disabled history
-                        // (or set the cap to 0 via a hand edit).
-                        let (history_enabled, history_cap) = {
-                            let s = lock_or_recover(&state_arc.settings);
-                            (
-                                s.history_enabled && s.history_max_entries > 0,
-                                s.history_max_entries as usize,
-                            )
-                        };
-                        if history_enabled {
-                            {
-                                let mut hist = lock_or_recover(&state_arc.history);
-                                hist.push(text.clone(), duration_ms, history_cap);
-                                if let Err(e) = hist.save() {
-                                    log::warn!("Failed to persist transcription history: {}", e);
-                                }
-                            }
-                            events::emit_event(&app_clone, event_names::HISTORY_ENTRY_ADDED, ());
-                        }
-
                         // Preserve the source in history on translation failure, but never
                         // paste it or report it as a successful translation.
                         if !had_error {
@@ -638,8 +627,35 @@ pub async fn stop_recording(
                             events::emit_event(
                                 &app_clone,
                                 event_names::TRANSCRIPTION_COMPLETE,
-                                TranscriptionResult { text, duration_ms },
+                                TranscriptionResult {
+                                    text: text.clone(),
+                                    duration_ms,
+                                },
                             );
+                        }
+
+                        // Append to on-disk history (best-effort). This runs
+                        // after the paste so the disk write doesn't delay it.
+                        // Two scopes so neither guard is held across the next
+                        // lock: keeps settings → history on rank 1 → 7.5.
+                        // Skip entirely when the user has disabled history
+                        // (or set the cap to 0 via a hand edit).
+                        let (history_enabled, history_cap) = {
+                            let s = lock_or_recover(&state_arc.settings);
+                            (
+                                s.history_enabled && s.history_max_entries > 0,
+                                s.history_max_entries as usize,
+                            )
+                        };
+                        if history_enabled {
+                            {
+                                let mut hist = lock_or_recover(&state_arc.history);
+                                hist.push(text, duration_ms, history_cap);
+                                if let Err(e) = hist.save() {
+                                    log::warn!("Failed to persist transcription history: {}", e);
+                                }
+                            }
+                            events::emit_event(&app_clone, event_names::HISTORY_ENTRY_ADDED, ());
                         }
                     } else {
                         log::info!("Transcription produced empty text after post-processing");

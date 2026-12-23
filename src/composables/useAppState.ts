@@ -11,11 +11,9 @@ import {
   onCorrectionComplete,
   onTranslationStarted,
   onTranslationComplete,
-  onAudioAmplitude,
   onPartialTranscription,
   onModelLoading,
   type TranscriptionResult,
-  type AudioAmplitudePayload,
 } from '@/lib/events';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 
@@ -32,7 +30,6 @@ export function useAppState() {
   const error = ref<string | null>(null);
   const transitionSource = ref<'idle' | 'processing' | null>(null);
   const recordingGeneration = ref(0);
-  const amplitude = ref(0);
   const partialText = ref('');
   // Drives the auto-dismissing error pill in OverlayApp.vue. We use a
   // tick counter rather than a Date.now() comparison so the pill clears
@@ -93,7 +90,6 @@ export function useAppState() {
     unlisteners.push(
       await onRecordingStopped(() => {
         recording.value = false;
-        amplitude.value = 0;
       }),
     );
 
@@ -164,12 +160,6 @@ export function useAppState() {
     );
 
     unlisteners.push(
-      await onAudioAmplitude((data: AudioAmplitudePayload) => {
-        amplitude.value = data.amplitude;
-      }),
-    );
-
-    unlisteners.push(
       await onAppStateChanged((state) => {
         recording.value = state.recording;
         processing.value = state.processing;
@@ -199,7 +189,6 @@ export function useAppState() {
     showError,
     transitionSource,
     recordingGeneration,
-    amplitude,
     partialText,
   };
 }

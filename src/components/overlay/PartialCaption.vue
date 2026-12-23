@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, nextTick } from 'vue';
-import { captionUpdate } from '@/lib/captions';
+import { captionUpdate, firstFittingWord } from '@/lib/captions';
 
 // Live-caption pill rendered above the recording pill while the streaming
 // worker emits partials. Each call to `text` is the latest cumulative
@@ -9,9 +9,8 @@ import { captionUpdate } from '@/lib/captions';
 // put. The pill's `width` is set explicitly in pixels so it can transition
 // smoothly to fit the new content rather than snapping.
 //
-// When the appended content would push the pill past `max-width`, the slot
-// is cleared and only the words newly arrived from whisper this update are
-// rendered — so the user always sees a coherent partial line that fits.
+// When the content would push the pill past `max-width`, the oldest words are
+// dropped until it fits.
 const props = defineProps<{
   text: string;
 }>();
@@ -149,25 +148,27 @@ watch(
       newFullWords,
     );
     let finalKeep = keep;
-    let finalText = proposedWords.join(' ');
+    let finalWords = proposedWords;
 
     growPillTo(pill, () => {
-      renderWords(slot, finalText, false);
-      // Inside growPillTo, pill.style.width is "auto" so offsetWidth is
-      // the natural width with the just-rendered content. If that natural
-      // width breaches max-width, clear the slot and render only the
-      // freshly-arrived words from this update.
-      const maxW = getMaxWidthPx(pill);
-      while (pill.scrollWidth > maxW && proposedWords.length > 1) {
-        proposedWords.shift();
-        finalText = proposedWords.join(' ');
-        renderWords(slot, finalText, false);
-        finalKeep = Math.max(0, finalKeep - 1);
-      }
+      renderWords(slot, proposedWords.join(' '), false);
+      // Inside growPillTo, pill.style.width is "auto" so scrollWidth is the
+      // natural width of the new content. If it doesn't fit, read every
+      // word's width in one go and drop the oldest ones.
+      const overflow = pill.scrollWidth - getMaxWidthPx(pill);
+      if (overflow <= 0) return;
+      const spans = Array.from(slot.children) as HTMLElement[];
+      const widths = spans.map((span) => span.getBoundingClientRect().width);
+      const total = widths.reduce((sum, width) => sum + width, 0);
+      const first = firstFittingWord(widths, total - overflow);
+      spans.slice(0, first).forEach((span) => span.remove());
+      if (first > 0) spans[first].textContent = proposedWords[first];
+      finalWords = proposedWords.slice(first);
+      finalKeep = Math.max(0, finalKeep - first);
     });
     animateNewWords(slot, finalKeep);
 
-    displayedText = finalText;
+    displayedText = finalWords.join(' ');
     previousFullText = newText;
   },
 );

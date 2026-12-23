@@ -14,9 +14,9 @@
 use std::sync::Arc;
 
 use llama_cpp_2::llama_backend::LlamaBackend;
-use llama_cpp_2::model::LlamaModel;
 
 use crate::correction;
+use crate::correction::runtime::LanguageModel;
 use crate::events;
 use crate::models;
 use crate::state::{lock_or_recover, AppState};
@@ -251,7 +251,7 @@ pub fn ensure_correction_loaded(state: &AppState) {
 
     let path_clone = path.clone();
     let handle = std::thread::Builder::new().name("llm-reload".into()).spawn(
-        move || -> Result<(LlamaBackend, LlamaModel), String> {
+        move || -> Result<(LlamaBackend, LanguageModel), String> {
             let backend = LlamaBackend::init()
                 .map_err(|e| format!("Failed to init llama backend: {:?}", e))?;
             let model = correction::engine::load_correction_model(&backend, &path_clone)
@@ -280,6 +280,22 @@ pub fn ensure_correction_loaded(state: &AppState) {
         }
         Err(_) => {
             log::error!("llm-reload thread crashed while loading {}", model_id);
+        }
+    }
+}
+
+/// Best effort: skipped when the model is busy, because whoever holds it is
+/// about to evaluate the same instructions anyway.
+pub fn warm_up_translation(state: &AppState, target: &str) {
+    let Some(backend) = state.llama_backend.try_lock() else {
+        return;
+    };
+    let Some(mut model) = state.correction_model.try_lock() else {
+        return;
+    };
+    if let (Some(backend), Some(model)) = (backend.as_ref(), model.as_mut()) {
+        if let Err(e) = correction::engine::warm_up_translation(backend, model, target) {
+            log::warn!("Translation warm-up failed: {}", e);
         }
     }
 }
@@ -483,15 +499,15 @@ pub fn try_load_last_correction_model(state: &Arc<AppState>) {
     // exception that escapes through the extern-"C" boundary, it will abort
     // *this* thread rather than the main thread, keeping the app alive.
     let path_clone = path.clone();
-    let load_handle = std::thread::Builder::new()
-        .name("llm-load".into())
-        .spawn(move || -> Result<(llama_cpp_2::llama_backend::LlamaBackend, llama_cpp_2::model::LlamaModel), String> {
-            let backend = llama_cpp_2::llama_backend::LlamaBackend::init()
+    let load_handle = std::thread::Builder::new().name("llm-load".into()).spawn(
+        move || -> Result<(LlamaBackend, LanguageModel), String> {
+            let backend = LlamaBackend::init()
                 .map_err(|e| format!("Failed to init llama backend: {:?}", e))?;
             let model = correction::engine::load_correction_model(&backend, &path_clone)
                 .map_err(|e| format!("Failed to load correction model: {}", e))?;
             Ok((backend, model))
-        });
+        },
+    );
 
     let handle = match load_handle {
         Ok(h) => h,
