@@ -18,11 +18,10 @@ pub fn setup_tray(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let menu = build_tray_menu(app_handle)?;
 
     TrayIconBuilder::with_id("main-tray")
-        .icon(
+        .icon_templated(
             Image::from_bytes(include_bytes!("../icons/tray-idle.png"))
                 .expect("Failed to load tray icon"),
         )
-        .icon_as_template(true)
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| {
@@ -301,8 +300,7 @@ pub fn set_tray_icon(app: &AppHandle, state: TrayState) {
         };
 
         if let Ok(icon) = Image::from_bytes(icon_bytes) {
-            let _ = tray.set_icon(Some(icon));
-            let _ = tray.set_icon_as_template(true);
+            let _ = tray.set_icon_templated(Some(icon));
         }
     }
 }

@@ -385,10 +385,9 @@ fn generate_text(
     let mut sampler = LlamaSampler::chain_simple([LlamaSampler::temp(0.1), LlamaSampler::dist(42)]);
 
     let mut output_bytes: Vec<u8> = Vec::new();
-    let mut n_cur = n_prompt;
     let mut finished = false;
 
-    for _ in 0..max_new_tokens {
+    for n_cur in (n_prompt..).take(max_new_tokens) {
         if cancel.is_cancelled() {
             return Err(CorrectionError::Inference(
                 "Text generation cancelled".into(),
@@ -413,7 +412,6 @@ fn generate_text(
             .map_err(inference_err("add generated token to batch"))?;
         ctx.decode(&mut batch)
             .map_err(inference_err("decode generated token"))?;
-        n_cur += 1;
     }
 
     log::debug!("Local text generation took {:?}", start.elapsed());

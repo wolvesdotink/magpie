@@ -46,10 +46,7 @@ pub fn compile_all(transforms: &[TextTransform]) -> Result<Vec<CompiledTransform
             .label
             .clone()
             .unwrap_or_else(|| format!("rule {}", idx + 1));
-        match compile_one(&t.kind, idx, &label) {
-            Ok(compiled) => out.push(compiled),
-            Err(e) => return Err(e),
-        }
+        out.push(compile_one(&t.kind, idx, &label)?);
     }
     Ok(out)
 }

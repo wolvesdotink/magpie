@@ -38,6 +38,10 @@ export default [
       },
     },
     rules: {
+      // vue-tsc already catches undefined names, and ESLint doesn't know the
+      // DOM globals (eslint-plugin-vue stopped declaring them in v10).
+      'no-undef': 'off',
+
       // We use `vue-tsc --noEmit` for type errors; don't double-report here.
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': [

@@ -4,8 +4,7 @@ export type Inline =
   | { type: 'link'; href: string; label: string };
 
 export type NoteBlock =
-  | { type: 'bullets'; items: Inline[][] }
-  | { type: 'paragraph'; parts: Inline[] };
+  { type: 'bullets'; items: Inline[][] } | { type: 'paragraph'; parts: Inline[] };
 
 const URL_RE = /\bhttps?:\/\/[^\s<>]+/g;
 const BOLD_RE = /\*\*([^*]+)\*\*/g;
@@ -22,12 +21,8 @@ function parseInline(line: string): Inline[] {
   for (const m of line.matchAll(URL_RE)) {
     const start = m.index ?? 0;
     let url = m[0];
-    let trailingLen = 0;
     const trailing = url.match(TRAILING_PUNCT);
-    if (trailing) {
-      trailingLen = trailing[0].length;
-      url = url.slice(0, -trailingLen);
-    }
+    if (trailing) url = url.slice(0, -trailing[0].length);
     tokens.push({
       start,
       end: start + url.length,
