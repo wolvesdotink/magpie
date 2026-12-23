@@ -1,0 +1,6 @@
+[env]
+# llama.cpp bundles an HTTP client that uses OpenSSL if the build machine has
+# it. Magpie never uses that client, and it does not compile against the
+# OpenSSL 4 that Homebrew now installs. llama-cpp-sys-2 passes CMAKE_*
+# variables on to CMake, so this keeps OpenSSL out of the build.
+CMAKE_DISABLE_FIND_PACKAGE_OpenSSL = "TRUE"

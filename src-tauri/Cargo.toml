@@ -38,8 +38,7 @@ tauri-plugin-process = "2"
 smappservice-rs = "0.1"
 
 # Audio
-cpal = "0.15"
-hound = "3.5"
+cpal = "0.18"
 
 # Whisper
 # metal: route encode+decode through whisper.cpp's Metal GPU backend.
@@ -59,7 +58,9 @@ whisper-rs = { version = "0.16", features = ["metal", "coreml"] }
 # library, whose cpp-httplib links OpenSSL — that fails at link time on dev
 # machines and would make the shipped dylib depend on Homebrew OpenSSL.
 # 0.1.146 bundles a 2026-04-30 llama.cpp (qwen3.5 + gemma4 supported). Bump
-# past 0.1.146 only once upstream makes `common` optional again.
+# past 0.1.146 only once upstream makes `common` optional again. Rechecked
+# 2026-12 against 0.1.161: llama-cpp-2 now has its own `common` feature, but
+# turning it off still leaves the sys crate's default `common` enabled.
 llama-cpp-2 = { version = "=0.1.146", features = ["dynamic-link"] }
 # Direct pin of the sys crate too: llama-cpp-2 0.1.146 declares it as
 # ^0.1.146, which would otherwise resolve to 0.1.147+ and re-enable the
@@ -70,25 +71,25 @@ llama-cpp-sys-2 = "=0.1.146"
 arboard = "3"
 
 # macOS native
-cocoa = "0.26"
+cocoa = "0.27"
 objc = "0.2"
 block = "0.1"
-core-graphics = "0.24"
+core-graphics = "0.25"
 core-foundation = "0.10"
 
 # Async / networking
 tokio = { version = "1", features = ["full"] }
-reqwest = { version = "0.12", features = ["stream"] }
+reqwest = { version = "0.13", features = ["stream"] }
 futures-util = "0.3"
 
 # Used to unpack `*-encoder.mlmodelc.zip` packages downloaded alongside
 # whisper.cpp GGML weights so the CoreML encoder runs on the ANE.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-base64 = "0.22"
+base64 = "0.23"
 
 # Utilities
 chrono = { version = "0.4", features = ["serde"] }
@@ -104,7 +105,7 @@ semver = "1"
 # do not poison on panic, lock faster on contention, and offer RwLock with
 # the same ergonomics as Mutex. Adopted in Phase 2 of the architecture
 # refactor; see `state::AppState` for the lock-ordering protocol.
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 # Structured logging. Adopted in Phase 0 of the architecture refactor and
 # used by all new code. `tracing-log` keeps the existing `log::*` calls
@@ -116,7 +117,7 @@ tracing-log = "0.2"
 
 [dev-dependencies]
 # Snapshot testing for postprocess / migrations / event-payload shapes.
-insta = { version = "1.41", features = ["json", "yaml"] }
+insta = { version = "1.49", features = ["json", "yaml"] }
 # Property-style assertions used by some of the early test seams.
 pretty_assertions = "1.4"
 

@@ -10,6 +10,7 @@ use core_foundation::mach_port::CFMachPortRef;
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
     CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CallbackResult,
 };
 use tauri::AppHandle;
 use tokio::sync::mpsc;
@@ -263,7 +264,7 @@ pub fn start_fn_key_monitor(
                         log::error!("Panic caught in CGEventTap callback — ignoring event");
                     }
 
-                    None // Don't modify events
+                    CallbackResult::Keep // Don't modify events
                 },
             );
 
@@ -272,9 +273,9 @@ pub fn start_fn_key_monitor(
                     // Store the mach port so the callback can re-enable the tap if
                     // macOS disables it later. Done before `tap.enable()` so the
                     // first disable event has access to the port.
-                    *port_slot.lock() = Some(MachPortHandle(tap.mach_port.as_concrete_TypeRef()));
+                    *port_slot.lock() = Some(MachPortHandle(tap.mach_port().as_concrete_TypeRef()));
 
-                    let loop_source = match tap.mach_port.create_runloop_source(0) {
+                    let loop_source = match tap.mach_port().create_runloop_source(0) {
                         Ok(source) => source,
                         Err(()) => {
                             log::error!("Failed to create run loop source for CGEventTap");

@@ -17,15 +17,15 @@ pub enum AudioError {
     /// `device.default_input_config()` failed. Rare; usually means the
     /// selected device disappeared between enumeration and config query.
     #[error("could not determine default input config: {0}")]
-    DefaultConfigUnavailable(#[from] cpal::DefaultStreamConfigError),
+    DefaultConfigUnavailable(#[source] cpal::Error),
 
     /// `device.build_input_stream` rejected our stream parameters.
     #[error("failed to build audio stream: {0}")]
-    BuildStream(#[from] cpal::BuildStreamError),
+    BuildStream(#[source] cpal::Error),
 
     /// `Stream::play` failed.
     #[error("failed to start audio stream: {0}")]
-    PlayStream(#[from] cpal::PlayStreamError),
+    PlayStream(#[source] cpal::Error),
 
     /// The device reports a sample format we don't know how to decode. cpal
     /// can grow new variants; we explicitly enumerate F32/I16/U16 and reject

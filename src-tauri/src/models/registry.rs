@@ -57,7 +57,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             speed_rating: 1,
             accuracy_rating: 2,
             encoder_url: Some(ggerganov_encoder("tiny.en")),
-            encoder_size_bytes: Some(15_728_640), // ~15 MB
+            encoder_size_bytes: Some(15_034_655),
             recommended_for: None,
         },
         ModelInfo {
@@ -65,13 +65,13 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             filename: "ggml-base.en.bin".to_string(),
             display_name: "Base (English)".to_string(),
             description: "Good balance of speed and accuracy. Reliable starting point.".to_string(),
-            size_bytes: 147_951_465,
+            size_bytes: 147_964_211,
             url: format!("{}/ggml-base.en.bin", MODEL_BASE_URL),
             english_only: true,
             speed_rating: 2,
             accuracy_rating: 3,
             encoder_url: Some(ggerganov_encoder("base.en")),
-            encoder_size_bytes: Some(39_845_888), // ~38 MB
+            encoder_size_bytes: Some(37_950_917),
             recommended_for: None,
         },
         ModelInfo {
@@ -80,13 +80,13 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             display_name: "Small (English)".to_string(),
             description: "Better accuracy for accents and complex speech. English only."
                 .to_string(),
-            size_bytes: 487_601_967,
+            size_bytes: 487_614_201,
             url: format!("{}/ggml-small.en.bin", MODEL_BASE_URL),
             english_only: true,
             speed_rating: 3,
             accuracy_rating: 4,
             encoder_url: Some(ggerganov_encoder("small.en")),
-            encoder_size_bytes: Some(170_917_888), // ~163 MB
+            encoder_size_bytes: Some(162_952_446),
             recommended_for: None,
         },
         ModelInfo {
@@ -100,7 +100,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             speed_rating: 4,
             accuracy_rating: 5,
             encoder_url: Some(ggerganov_encoder("medium.en")),
-            encoder_size_bytes: Some(594_542_592), // ~567 MB
+            encoder_size_bytes: Some(566_993_085),
             recommended_for: None,
         },
         // ── Distil-Whisper (English) ─────────────────────────────────────
@@ -168,7 +168,7 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             speed_rating: 1,
             accuracy_rating: 2,
             encoder_url: Some(ggerganov_encoder("tiny")),
-            encoder_size_bytes: Some(15_728_640), // ~15 MB
+            encoder_size_bytes: Some(15_037_446),
             recommended_for: None,
         },
         ModelInfo {
@@ -176,13 +176,13 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             filename: "ggml-base.bin".to_string(),
             display_name: "Base (Multilingual)".to_string(),
             description: "Good balance of speed and accuracy. Supports 100+ languages.".to_string(),
-            size_bytes: 147_964_211,
+            size_bytes: 147_951_465,
             url: format!("{}/ggml-base.bin", MODEL_BASE_URL),
             english_only: false,
             speed_rating: 2,
             accuracy_rating: 3,
             encoder_url: Some(ggerganov_encoder("base")),
-            encoder_size_bytes: Some(39_739_392), // ~37.9 MB
+            encoder_size_bytes: Some(37_922_638),
             recommended_for: None,
         },
         ModelInfo {
@@ -191,13 +191,13 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             display_name: "Small (Multilingual)".to_string(),
             description: "Better accuracy for accents and complex speech. Supports 100+ languages."
                 .to_string(),
-            size_bytes: 487_626_497,
+            size_bytes: 487_601_967,
             url: format!("{}/ggml-small.bin", MODEL_BASE_URL),
             english_only: false,
             speed_rating: 3,
             accuracy_rating: 4,
             encoder_url: Some(ggerganov_encoder("small")),
-            encoder_size_bytes: Some(170_917_888), // ~163 MB
+            encoder_size_bytes: Some(163_083_239),
             recommended_for: None,
         },
         ModelInfo {
@@ -206,13 +206,13 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             display_name: "Medium (Multilingual)".to_string(),
             description: "High accuracy, slower transcription. Supports 100+ languages."
                 .to_string(),
-            size_bytes: 1_533_774_781,
+            size_bytes: 1_533_763_059,
             url: format!("{}/ggml-medium.bin", MODEL_BASE_URL),
             english_only: false,
             speed_rating: 4,
             accuracy_rating: 5,
             encoder_url: Some(ggerganov_encoder("medium")),
-            encoder_size_bytes: Some(595_591_168), // ~568 MB
+            encoder_size_bytes: Some(567_829_413),
             recommended_for: None,
         },
         ModelInfo {
@@ -220,13 +220,13 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             filename: "ggml-large-v3-turbo.bin".to_string(),
             display_name: "Large v3 Turbo (Multilingual)".to_string(),
             description: "Best balance of speed and accuracy across 100+ languages.".to_string(),
-            size_bytes: 1_623_232_473,
+            size_bytes: 1_624_555_275,
             url: format!("{}/ggml-large-v3-turbo.bin", MODEL_BASE_URL),
             english_only: false,
             speed_rating: 4,
             accuracy_rating: 5,
             encoder_url: Some(ggerganov_encoder("large-v3-turbo")),
-            encoder_size_bytes: Some(1_256_390_656), // ~1.17 GB
+            encoder_size_bytes: Some(1_173_393_014),
             recommended_for: Some("multilingual".to_string()),
         },
         ModelInfo {
@@ -263,13 +263,13 @@ pub fn get_available_models() -> Vec<ModelInfo> {
             display_name: "Large v3 (Multilingual)".to_string(),
             description: "Highest accuracy across 100+ languages. Significantly slower than Turbo."
                 .to_string(),
-            size_bytes: 3_328_535_756, // ~3.1 GB
+            size_bytes: 3_095_033_483,
             url: format!("{}/ggml-large-v3.bin", MODEL_BASE_URL),
             english_only: false,
             speed_rating: 5,
             accuracy_rating: 5,
             encoder_url: Some(ggerganov_encoder("large-v3")),
-            encoder_size_bytes: Some(1_267_914_240), // ~1.18 GB
+            encoder_size_bytes: Some(1_175_711_232),
             recommended_for: None,
         },
     ]

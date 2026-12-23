@@ -1,7 +1,13 @@
 # Pinned so CI, local dev, and contributors all build with the same compiler.
 # Bump deliberately, never drift.
+#
+# Held at 1.99.1: Cargo 1.100 moved build-script output from
+# `build/<pkg>-<hash>/out` to `build/<pkg>/<hash>/out`. llama-cpp-sys-2 finds
+# the target dir by walking up a fixed number of parents from OUT_DIR, so on
+# 1.100+ its build script fails instead of placing the llama/ggml dylibs that
+# scripts/build-macos.sh bundles. Go past 1.99 only once that crate handles it.
 [toolchain]
-channel = "1.91.1"
+channel = "1.99.1"
 components = ["rustfmt", "clippy"]
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 profile = "minimal"

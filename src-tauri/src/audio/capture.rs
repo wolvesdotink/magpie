@@ -14,11 +14,19 @@ pub fn start_recording(state: &Arc<AppState>) -> Result<(Stream, u32)> {
         .default_input_device()
         .ok_or(AudioError::NoInputDevice)?;
 
-    log::info!("Using input device: {}", device.name().unwrap_or_default());
+    log::info!(
+        "Using input device: {}",
+        device
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_default()
+    );
 
-    let config = device.default_input_config()?;
+    let config = device
+        .default_input_config()
+        .map_err(AudioError::DefaultConfigUnavailable)?;
 
-    let sample_rate = config.sample_rate().0;
+    let sample_rate = config.sample_rate();
     let channels = config.channels() as usize;
 
     log::info!(
@@ -41,15 +49,15 @@ pub fn start_recording(state: &Arc<AppState>) -> Result<(Stream, u32)> {
     }
 
     let state_clone = Arc::clone(state);
-    let stream_config: StreamConfig = config.clone().into();
+    let stream_config: StreamConfig = config.into();
 
-    let err_fn = |err: cpal::StreamError| {
+    let err_fn = |err: cpal::Error| {
         log::error!("Audio stream error: {}", err);
     };
 
     let stream = match config.sample_format() {
         SampleFormat::F32 => device.build_input_stream(
-            &stream_config,
+            stream_config,
             move |data: &[f32], _: &cpal::InputCallbackInfo| {
                 let mono = to_mono(data, channels);
                 // Update amplitude for visualization (lock-free)
@@ -61,11 +69,11 @@ pub fn start_recording(state: &Arc<AppState>) -> Result<(Stream, u32)> {
             },
             err_fn,
             None,
-        )?,
+        ),
         SampleFormat::I16 => {
             let state_clone2 = Arc::clone(state);
             device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
                     let float_data: Vec<f32> =
                         data.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
@@ -78,12 +86,12 @@ pub fn start_recording(state: &Arc<AppState>) -> Result<(Stream, u32)> {
                 },
                 err_fn,
                 None,
-            )?
+            )
         }
         SampleFormat::U16 => {
             let state_clone2 = Arc::clone(state);
             device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[u16], _: &cpal::InputCallbackInfo| {
                     let float_data: Vec<f32> = data
                         .iter()
@@ -98,12 +106,13 @@ pub fn start_recording(state: &Arc<AppState>) -> Result<(Stream, u32)> {
                 },
                 err_fn,
                 None,
-            )?
+            )
         }
         format => return Err(AudioError::UnsupportedSampleFormat(format)),
-    };
+    }
+    .map_err(AudioError::BuildStream)?;
 
-    stream.play()?;
+    stream.play().map_err(AudioError::PlayStream)?;
 
     Ok((stream, sample_rate))
 }
