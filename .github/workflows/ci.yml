@@ -16,10 +16,12 @@
 #   - pnpm run format:check      prettier --check
 #
 # RUNNER CHOICE
-#   We use macos-latest because src-tauri pulls in Apple-specific dependencies
-#   (whisper-rs/metal, smappservice-rs, cocoa, etc.). Building on Linux would
-#   require cfg-gating everything; not worth it until we actually target Linux
-#   (Phase 4 work).
+#   The frontend job only runs Node tooling, so it uses Linux, where runners are
+#   easier to get than on macOS.
+#   The Rust job uses macos-latest because src-tauri pulls in Apple-specific
+#   dependencies (whisper-rs/metal, smappservice-rs, cocoa, etc.). Building on
+#   Linux would require cfg-gating everything; not worth it until we actually
+#   target Linux (Phase 4 work).
 # =============================================================================
 
 name: ci
@@ -37,7 +39,7 @@ permissions:
 jobs:
   frontend:
     name: Frontend checks
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
