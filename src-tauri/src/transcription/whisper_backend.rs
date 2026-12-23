@@ -1,15 +1,19 @@
 //! whisper.cpp implementation of `TranscriptionBackend` (via whisper-rs).
 //!
-//! Wraps a single loaded `WhisperContext`. `transcribe()` creates a fresh
-//! `WhisperState` per call so concurrent `&self` calls don't fight over
-//! decoder state — this is what lets the streaming worker's partial pass
-//! and the final-on-stop pass briefly overlap without internal locking.
+//! Wraps a single loaded `WhisperContext` and keeps one `WhisperState` for
+//! previews and one for final passes. Creating a state sets up Metal, allocates
+//! the decoder buffers and loads the CoreML encoder from disk, which is far too
+//! much work to repeat for every live caption. The two never share a state, so
+//! a preview and the final pass can still briefly overlap.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+use parking_lot::Mutex;
+use whisper_rs::{
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState,
+};
 
 use crate::constants::{whisper_threads, WHISPER_SAMPLE_RATE};
 
@@ -46,7 +50,46 @@ pub enum SelfTestError {
 }
 
 pub struct WhisperBackend {
+    // Declared before `ctx` so the states drop first.
+    final_state: Mutex<Option<ReusableState>>,
+    preview_state: Mutex<Option<ReusableState>>,
+    coreml_encoder: PathBuf,
     ctx: WhisperContext,
+}
+
+struct ReusableState {
+    state: WhisperState,
+    /// Whether whisper.cpp may have loaded a CoreML encoder into this state.
+    coreml: bool,
+}
+
+/// Where whisper.cpp looks for the CoreML encoder. Mirrors its
+/// `whisper_get_coreml_path_encoder`, which ignores a `-q5_0` style suffix.
+fn coreml_encoder_path(model_path: &Path) -> PathBuf {
+    let stem = model_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let base = match stem.rsplit_once('-') {
+        Some((base, quant)) if matches!(quant.as_bytes(), [b'q', _, b'_', _]) => base,
+        _ => stem.as_str(),
+    };
+    model_path.with_file_name(format!("{base}-encoder.mlmodelc"))
+}
+
+/// Encoder positions needed for a clip, or 0 for the full 30 s window.
+/// Whisper has 50 positions per second. The margin keeps the end of the
+/// speech away from the cut, where the decoder gets unreliable.
+fn preview_audio_ctx(samples: usize) -> i32 {
+    const FULL: usize = 1500;
+    const MARGIN: usize = 128;
+    let needed = samples * 50 / WHISPER_SAMPLE_RATE as usize + MARGIN;
+    let rounded = needed.next_multiple_of(64);
+    if rounded >= FULL {
+        0
+    } else {
+        rounded as i32
+    }
 }
 
 impl WhisperBackend {
@@ -68,14 +111,8 @@ impl WhisperBackend {
             .unwrap_or(false);
 
         // Surface CoreML encoder presence in the load log so a future
-        // GenericError(-6) is easy to diagnose. The encoder lives next to
-        // the GGML file as `<stem>-encoder.mlmodelc` (see downloader.rs).
-        let coreml_present = model_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|stem| model_path.with_file_name(format!("{}-encoder.mlmodelc", stem)))
-            .map(|p| p.exists())
-            .unwrap_or(false);
+        // GenericError(-6) is easy to diagnose.
+        let coreml_present = coreml_encoder_path(model_path).exists();
         let coreml_status = if disable_coreml {
             "disabled via MAGPIE_DISABLE_COREML"
         } else if coreml_present {
@@ -114,7 +151,26 @@ impl WhisperBackend {
         .map_err(|e| anyhow::anyhow!("Failed to load whisper model: {:?}", e))?;
 
         log::info!("Model loaded in {:?}", start.elapsed());
-        Ok(Self { ctx })
+        Ok(Self {
+            final_state: Mutex::new(None),
+            preview_state: Mutex::new(None),
+            coreml_encoder: coreml_encoder_path(model_path),
+            ctx,
+        })
+    }
+
+    fn create_state(&self) -> Result<ReusableState> {
+        // An encoder download can finish while the state is being created.
+        // Checking on both sides errs towards "CoreML is loaded".
+        let before = self.coreml_encoder.exists();
+        let state = self
+            .ctx
+            .create_state()
+            .map_err(|e| anyhow::anyhow!("Failed to create whisper state: {:?}", e))?;
+        Ok(ReusableState {
+            state,
+            coreml: before || self.coreml_encoder.exists(),
+        })
     }
 
     /// Run a 2 s 220 Hz sine probe through the encode+decode pipeline as a
@@ -175,12 +231,19 @@ impl TranscriptionBackend for WhisperBackend {
     ) -> Result<TranscribeOutput, TranscribeError> {
         let start = Instant::now();
 
-        // Per-call state. Storing nothing on Self is what makes &self
-        // transcribe safe to call concurrently.
-        let mut state = self
-            .ctx
-            .create_state()
-            .map_err(|e| anyhow::anyhow!("Failed to create whisper state: {:?}", e))?;
+        // Take the kept state out of its slot. The lock is not held during
+        // inference: an overlapping call finds the slot empty and creates its
+        // own. A state that fails is dropped instead of being put back.
+        let slot = match opts.mode {
+            TranscribeMode::Final => &self.final_state,
+            TranscribeMode::PartialPreview => &self.preview_state,
+        };
+        let kept = slot.lock().take();
+        let mut reusable = match kept {
+            Some(state) => state,
+            None => self.create_state()?,
+        };
+        let state = &mut reusable.state;
 
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
 
@@ -191,6 +254,9 @@ impl TranscriptionBackend for WhisperBackend {
         params.set_print_timestamps(false);
         params.set_translate(false);
         params.set_language(opts.language);
+        // The state outlives this call. Never let the previous text
+        // influence this one.
+        params.set_no_context(true);
 
         match opts.mode {
             TranscribeMode::Final => {
@@ -212,8 +278,7 @@ impl TranscriptionBackend for WhisperBackend {
             TranscribeMode::PartialPreview => {
                 // Cheap params: cap threads so we don't starve the cpal callback,
                 // single-segment so whisper.cpp doesn't try to chunk a 30s window
-                // multiple times, no_context so a stale partial doesn't bias the
-                // next one. Skip the initial_prompt — re-injecting vocab on every
+                // multiple times. Skip the initial_prompt — re-injecting vocab on every
                 // 1.5s tick wastes prompt tokens for no quality gain in a preview.
                 let partial_threads = (whisper_threads() / 2).max(2);
                 params.set_n_threads(partial_threads);
@@ -221,7 +286,15 @@ impl TranscriptionBackend for WhisperBackend {
                 params.set_suppress_nst(true);
                 params.set_no_timestamps(true);
                 params.set_single_segment(true);
-                params.set_no_context(true);
+                // A doubtful final pass is decoded again at up to five higher
+                // temperatures. A preview is replaced in 300 ms anyway.
+                params.set_temperature_inc(0.0);
+                // The encoder normally processes 30 s of mostly silence. The
+                // CoreML encoder only supports that fixed size and writes all
+                // of it, so a smaller window would overflow the buffer.
+                if !reusable.coreml {
+                    params.set_audio_ctx(preview_audio_ctx(audio.len()));
+                }
             }
         }
 
@@ -270,10 +343,47 @@ impl TranscriptionBackend for WhisperBackend {
             );
         }
 
+        let language =
+            whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string);
+        *slot.lock() = Some(reusable);
+
         Ok(TranscribeOutput {
             text: text.trim().to_string(),
             duration_ms,
-            language: whisper_rs::get_lang_str(state.full_lang_id_from_state()).map(str::to_string),
+            language,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coreml_path_matches_whisper_cpp() {
+        let path = |name: &str| coreml_encoder_path(&Path::new("/models").join(name));
+        assert_eq!(
+            path("ggml-base.en.bin"),
+            Path::new("/models/ggml-base.en-encoder.mlmodelc")
+        );
+        assert_eq!(
+            path("ggml-large-v3-turbo-q5_0.bin"),
+            Path::new("/models/ggml-large-v3-turbo-encoder.mlmodelc")
+        );
+        assert_eq!(
+            path("ggml-large-v3-turbo.bin"),
+            Path::new("/models/ggml-large-v3-turbo-encoder.mlmodelc")
+        );
+    }
+
+    #[test]
+    fn preview_window_covers_the_audio() {
+        let rate = WHISPER_SAMPLE_RATE as usize;
+        for secs in 1..=12 {
+            let ctx = preview_audio_ctx(secs * rate) as usize;
+            assert!(ctx >= secs * 50 + 128 && ctx < 1500);
+            assert_eq!(ctx % 64, 0);
+        }
+        assert_eq!(preview_audio_ctx(30 * rate), 0);
     }
 }

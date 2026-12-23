@@ -19,19 +19,25 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::AppHandle;
 use tokio::time::{sleep, Instant};
 
 use crate::audio::resample::StreamingResampler;
 use crate::constants::PARTIAL_WINDOW_SECS;
+use crate::correction::translation::CaptionTranslator;
 use crate::events::{self, event_names};
 use crate::state::{lock_or_recover, AppState};
 
 use super::backend::{CancellationToken, TranscribeMode, TranscribeOptions};
 use super::preview_gate::PreviewGate;
+use super::preview_language::PreviewLanguage;
 
 const PARTIAL_INTERVAL_MS: u64 = 300;
+/// Longest pause after a translated caption. The pause matches the time the
+/// caption took, so translation uses the GPU at most about half the time.
+const MAX_TRANSLATION_REST_MS: u64 = 1200;
 /// Skip partials until we have at least 1s of audio at 16kHz. Whisper hates
 /// very short clips and tends to hallucinate on them.
 const MIN_TOTAL_SAMPLES_AT_16K: usize = 16_000;
@@ -101,8 +107,9 @@ async fn run_loop(
     let mut last_emitted = String::new();
     // Freeze language choices for this caption session.
     let languages = lock_or_recover(&state.recording_languages).clone();
-    let language = languages.source;
+    let mut language = PreviewLanguage::new(languages.source);
     let translation_language = languages.target;
+    let captions = Arc::new(Mutex::new(CaptionTranslator::default()));
     let mut tick = Instant::now() + Duration::from_millis(PARTIAL_INTERVAL_MS);
     let mut consecutive_empty: usize = 0;
     let mut empty_warned = false;
@@ -192,7 +199,9 @@ async fn run_loop(
 
         let pc = partial_cancel.clone();
         let backend_clone = backend.clone();
-        let lang_owned = language.clone();
+        let work_started = Instant::now();
+        let lang_owned = language.next();
+        let detecting = lang_owned.is_none();
         let result = tokio::task::spawn_blocking(move || {
             let opts = TranscribeOptions {
                 language: lang_owned.as_deref(),
@@ -212,15 +221,23 @@ async fn run_loop(
         match result {
             Ok(Ok(out)) if !out.text.is_empty() => {
                 consecutive_empty = 0;
+                if detecting {
+                    language.record(out.language.as_deref());
+                }
                 let source = out.text.trim().to_string();
                 if source.is_empty() || source == last_source {
                     continue;
                 }
-                let caption = if let Some(target) = translation_language.as_deref() {
+                // Speech already in the target language is shown as it is.
+                let target = translation_language
+                    .as_deref()
+                    .filter(|target| out.language.as_deref() != Some(*target));
+                let caption = if let Some(target) = target {
                     let translation_state = state.clone();
                     let source_owned = source.clone();
                     let target_owned = target.to_string();
                     let translation_cancel = partial_cancel.clone();
+                    let captions = captions.clone();
                     let translated = tokio::task::spawn_blocking(move || {
                         if translation_cancel.is_cancelled() {
                             return None;
@@ -234,15 +251,22 @@ async fn run_loop(
                         }
                         // Never queue previews behind final correction/translation.
                         let backend = translation_state.llama_backend.try_lock()?;
-                        let model = translation_state.correction_model.try_lock()?;
-                        crate::correction::engine::translate_transcription(
-                            backend.as_ref()?,
-                            model.as_ref()?,
-                            &source_owned,
-                            &target_owned,
-                            &translation_cancel,
-                        )
-                        .ok()
+                        let mut model = translation_state.correction_model.try_lock()?;
+                        let (backend, model) = (backend.as_ref()?, model.as_mut()?);
+                        let translated =
+                            captions
+                                .lock()
+                                .translate(&source_owned, &target_owned, |sentence| {
+                                    crate::correction::engine::translate_transcription(
+                                        backend,
+                                        model,
+                                        sentence,
+                                        &target_owned,
+                                        &translation_cancel,
+                                    )
+                                    .ok()
+                                });
+                        translated
                     })
                     .await;
                     if cancel.is_cancelled() || partial_cancel.is_cancelled() {
@@ -260,8 +284,8 @@ async fn run_loop(
                     continue;
                 }
                 last_emitted = caption.clone();
-                if translation_language.is_some() {
-                    tick = Instant::now() + Duration::from_millis(1200);
+                if target.is_some() {
+                    tick = Instant::now() + translation_rest(work_started.elapsed());
                 }
                 log::debug!("Partial caption ready ({}ms ASR)", out.duration_ms);
                 events::emit_event(
@@ -293,6 +317,13 @@ async fn run_loop(
     log::info!("Streaming worker exiting");
 }
 
+fn translation_rest(work: Duration) -> Duration {
+    work.clamp(
+        Duration::from_millis(PARTIAL_INTERVAL_MS),
+        Duration::from_millis(MAX_TRANSLATION_REST_MS),
+    )
+}
+
 /// Trim `buf` in place so it holds at most its trailing `max_samples`.
 /// The drain is a single memmove of at most the window size — trivial next
 /// to the decode it bounds.
@@ -319,6 +350,14 @@ const _: () = assert!(PARTIAL_WINDOW_SECS * 16_000 >= MIN_TOTAL_SAMPLES_AT_16K);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn translation_rest_follows_the_work_within_bounds() {
+        let ms = Duration::from_millis;
+        assert_eq!(translation_rest(ms(50)), ms(300));
+        assert_eq!(translation_rest(ms(700)), ms(700));
+        assert_eq!(translation_rest(ms(5000)), ms(1200));
+    }
 
     #[test]
     fn trim_to_tail_noop_when_shorter_than_window() {

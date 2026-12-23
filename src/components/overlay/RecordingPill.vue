@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch, watchEffect, onUnmounted } from 'vue';
+import { ref, watch, onMounted, onUnmounted, useTemplateRef } from 'vue';
+import type { UnlistenFn } from '@tauri-apps/api/event';
+import { onAudioAmplitude } from '@/lib/events';
 
 const props = defineProps<{
-  /** Normalized 0..1 RMS amplitude driving the wave-bar heights. */
-  amplitude: number;
   /** Increments each time recording restarts. Drives the label-swap timer
    *  reset (the parent owns the value; we just react to changes). */
   generation: number;
@@ -29,60 +29,77 @@ watch(
 );
 
 // ── Voice-driven wave bars ──
-const smoothAmplitude = ref(0);
-let animationFrame: number | null = null;
+// Written straight to the elements: this runs for every frame of a recording,
+// and `scaleY` moves the bars without a Vue render or a layout pass.
+const barRefs = useTemplateRef<HTMLDivElement[]>('bars');
 
 // 9 bars — asymmetric bell-curve for organic, natural feel
 const barWeights = [0.3, 0.55, 0.78, 0.92, 1.0, 0.88, 0.68, 0.45, 0.25];
 const MIN_SCALE = 0.1;
 const MAX_HEIGHT = 24;
+const FRAME_MS = 1000 / 60;
 
-// Per-bar sine noise gives each bar its own "personality"
-const barNoises = ref<number[]>(new Array(barWeights.length).fill(0));
+let amplitude = 0;
+let smoothAmplitude = 0;
 let elapsed = 0;
+let lastFrame = 0;
+let animationFrame: number | null = null;
 
-watchEffect((onCleanup) => {
-  const tick = () => {
-    // Lerp toward target amplitude — 0.15 = smooth but responsive
-    smoothAmplitude.value += (props.amplitude - smoothAmplitude.value) * 0.15;
+function drawBars(now: number) {
+  // Count in 60 Hz frames so the motion has the same speed on a 120 Hz display.
+  const frames = lastFrame ? Math.min((now - lastFrame) / FRAME_MS, 6) : 1;
+  lastFrame = now;
+  // Lerp toward target amplitude — 0.15 = smooth but responsive
+  smoothAmplitude += (amplitude - smoothAmplitude) * (1 - Math.pow(0.85, frames));
+  elapsed += 0.018 * frames;
 
-    // Per-bar organic noise — overlapping sine waves at different frequencies
-    // so each bar dances slightly differently, like a real visualizer.
-    elapsed += 0.018;
-    barNoises.value = barWeights.map(
-      (_, i) =>
-        Math.sin(elapsed * (1.8 + i * 0.4) + i * 1.1) *
-        Math.cos(elapsed * (0.7 + i * 0.2) + i * 0.5),
+  barRefs.value?.forEach((bar, i) => {
+    // Overlapping sine waves at different frequencies so each bar dances
+    // slightly differently. They contribute more while the user is speaking.
+    const noise =
+      Math.sin(elapsed * (1.8 + i * 0.4) + i * 1.1) * Math.cos(elapsed * (0.7 + i * 0.2) + i * 0.5);
+    const level = Math.min(
+      1,
+      Math.max(
+        MIN_SCALE,
+        MIN_SCALE + smoothAmplitude * (1 - MIN_SCALE) + noise * (0.04 + smoothAmplitude * 0.18),
+      ),
     );
-
-    animationFrame = requestAnimationFrame(tick);
-  };
-  animationFrame = requestAnimationFrame(tick);
-  onCleanup(() => {
-    if (animationFrame !== null) {
-      cancelAnimationFrame(animationFrame);
-      animationFrame = null;
-    }
+    const height = Math.max(2, barWeights[i] * level * MAX_HEIGHT);
+    bar.style.transform = `scaleY(${(height / MAX_HEIGHT).toFixed(3)})`;
   });
+  animationFrame = requestAnimationFrame(drawBars);
+}
+
+function stopBars() {
+  if (animationFrame !== null) cancelAnimationFrame(animationFrame);
+  animationFrame = null;
+  lastFrame = 0;
+}
+
+// The bars are invisible while the label shows, so don't animate them then.
+watch(showLabel, (labelVisible) => {
+  stopBars();
+  if (!labelVisible) animationFrame = requestAnimationFrame(drawBars);
 });
 
-const barHeights = computed(() => {
-  const amp = smoothAmplitude.value;
-  return barWeights.map((w, i) => {
-    const noise = barNoises.value[i] || 0;
-    // Noise contributes more when amplitude is present — bars feel alive
-    // when speaking.
-    const noiseContrib = noise * (0.04 + amp * 0.18);
-    const scale = Math.min(
-      1,
-      Math.max(MIN_SCALE, MIN_SCALE + amp * (1 - MIN_SCALE) + noiseContrib),
-    );
-    return Math.max(2, Math.round(w * scale * MAX_HEIGHT));
+// Only the overlay subscribes. Tauri skips windows without a listener, so the
+// 20 updates per second don't wake the other webviews.
+let unlisten: UnlistenFn | null = null;
+let unmounted = false;
+onMounted(async () => {
+  const stop = await onAudioAmplitude((data) => {
+    amplitude = data.amplitude;
   });
+  if (unmounted) stop();
+  else unlisten = stop;
 });
 
 onUnmounted(() => {
   if (recTimer) clearTimeout(recTimer);
+  stopBars();
+  unmounted = true;
+  unlisten?.();
 });
 </script>
 
@@ -97,10 +114,11 @@ onUnmounted(() => {
       <span class="label swap-item" :class="{ active: showLabel }">Recording</span>
       <div class="wave-bars swap-item" :class="{ active: !showLabel }">
         <div
-          v-for="(h, i) in barHeights"
+          v-for="(_, i) in barWeights"
           :key="i"
+          ref="bars"
           class="wave-bar"
-          :style="{ height: h + 'px', '--i': i }"
+          :style="{ '--i': i }"
         />
       </div>
     </div>
@@ -126,20 +144,30 @@ onUnmounted(() => {
 .pill.recording {
   color: var(--recording);
   border-color: color-mix(in srgb, var(--recording) 30%, transparent);
-  animation: border-glow-red 2s ease-in-out infinite;
+  position: relative;
 }
 
-@keyframes border-glow-red {
+/* The glow is drawn once and faded with `opacity`. Animating `box-shadow`
+   itself repaints the pill for every frame. */
+.pill.recording::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--recording) 6%, transparent),
+    0 0 12px color-mix(in srgb, var(--recording) 15%, transparent);
+  animation: glow-pulse 2s ease-in-out infinite;
+}
+
+@keyframes glow-pulse {
   0%,
   100% {
-    box-shadow:
-      0 0 0 0 color-mix(in srgb, var(--recording) 0%, transparent),
-      0 0 6px color-mix(in srgb, var(--recording) 8%, transparent);
+    opacity: 0.3;
   }
   50% {
-    box-shadow:
-      0 0 0 2px color-mix(in srgb, var(--recording) 6%, transparent),
-      0 0 12px color-mix(in srgb, var(--recording) 15%, transparent);
+    opacity: 1;
   }
 }
 
@@ -237,18 +265,16 @@ onUnmounted(() => {
 
 .wave-bar {
   width: 2.5px;
-  height: 2px;
+  height: 24px;
+  flex-shrink: 0;
   border-radius: 2px;
   background: linear-gradient(
     to top,
     var(--recording),
     color-mix(in oklch, var(--recording) 65%, #ffb8a8)
   );
-  box-shadow:
-    0 0 6px color-mix(in srgb, var(--recording) 30%, transparent),
-    0 0 12px color-mix(in srgb, var(--recording) 6%, transparent);
-  transition: height 0.06s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: height;
+  transform: scaleY(0.083);
+  will-change: transform;
   animation: bar-breathe 2.8s ease-in-out calc(var(--i, 0) * 0.18s) infinite;
 }
 

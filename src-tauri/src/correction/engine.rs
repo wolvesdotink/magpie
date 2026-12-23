@@ -1,26 +1,14 @@
 use std::collections::HashSet;
-use std::num::NonZeroU32;
 use std::path::Path;
 
-use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
-use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
-use llama_cpp_2::sampling::LlamaSampler;
 
 use crate::constants;
+use crate::correction::runtime::{LanguageModel, Request};
 use crate::correction::{response, translation, CorrectionError, Result};
 use crate::transcription::backend::CancellationToken;
-
-/// Map any `Display`-able llama_cpp_2 error into `CorrectionError::Inference`
-/// with a contextual prefix.
-fn inference_err<E: std::fmt::Display>(prefix: &'static str) -> impl FnOnce(E) -> CorrectionError {
-    move |e| CorrectionError::Inference(format!("{prefix}: {e}"))
-}
-
-#[allow(deprecated)]
-use llama_cpp_2::model::Special;
 
 /// Maximum length of a user-supplied custom correction prompt.
 pub const CUSTOM_PROMPT_MAX_CHARS: usize = 2048;
@@ -200,7 +188,7 @@ fn truncate_at_char_boundary(s: &str, max_chars: usize) -> String {
 }
 
 /// Load a correction model from a GGUF file on disk.
-pub fn load_correction_model(backend: &LlamaBackend, path: &Path) -> Result<LlamaModel> {
+pub fn load_correction_model(backend: &LlamaBackend, path: &Path) -> Result<LanguageModel> {
     let start = std::time::Instant::now();
     log::info!("Loading correction model from {}", path.display());
     log::info!("GPU offload supported: {}", backend.supports_gpu_offload());
@@ -220,7 +208,7 @@ pub fn load_correction_model(backend: &LlamaBackend, path: &Path) -> Result<Llam
     })?;
 
     log::info!("Correction model loaded in {:?}", start.elapsed());
-    Ok(model)
+    Ok(LanguageModel::new(model))
 }
 
 /// Run the correction model with an explicit system prompt (default cleanup,
@@ -231,7 +219,7 @@ pub fn load_correction_model(backend: &LlamaBackend, path: &Path) -> Result<Llam
 /// malformed prompt.
 pub fn correct_transcription_with_prompt(
     backend: &LlamaBackend,
-    model: &LlamaModel,
+    model: &mut LanguageModel,
     text: &str,
     system_prompt: &str,
 ) -> Result<String> {
@@ -262,7 +250,7 @@ pub fn correct_transcription_with_prompt(
 /// A failed or interrupted chunk fails the entire operation.
 pub fn translate_transcription(
     backend: &LlamaBackend,
-    model: &LlamaModel,
+    model: &mut LanguageModel,
     text: &str,
     target: &str,
     cancel: &CancellationToken,
@@ -273,7 +261,7 @@ pub fn translate_transcription(
         return Ok(String::new());
     }
     let mut result = String::new();
-    for chunk in translation::chunks(text, 400) {
+    for chunk in translation::chunks(text, translation::CHUNK_CHARS) {
         let content = chunk.trim();
         if content.is_empty() {
             result.push_str(chunk);
@@ -296,132 +284,64 @@ pub fn translate_transcription(
     Ok(result.trim().to_string())
 }
 
+/// Everything before the user's text. Identical between calls that share the
+/// same instructions, so the runtime can keep it evaluated.
+fn prompt_prefix(system_prompt: &str, user_prefix: &str) -> String {
+    format!("<|im_start|>system\n{system_prompt}<|im_end|>\n<|im_start|>user\n{user_prefix}")
+}
+
+/// Create the context and evaluate the translation instructions, so the first
+/// translation of a recording doesn't pay for either.
+pub fn warm_up_translation(
+    backend: &LlamaBackend,
+    model: &mut LanguageModel,
+    target: &str,
+) -> Result<()> {
+    match translation::system_prompt(target) {
+        Some(prompt) => model.warm_up(backend, &prompt_prefix(&prompt, "")),
+        None => Ok(()),
+    }
+}
+
 fn generate_text(
     backend: &LlamaBackend,
-    model: &LlamaModel,
+    model: &mut LanguageModel,
     text: &str,
     system_prompt: &str,
     translating: bool,
     cancel: &CancellationToken,
 ) -> Result<String> {
     let start = std::time::Instant::now();
-    if cancel.is_cancelled() {
-        return Err(CorrectionError::Inference(
-            "Text generation cancelled".into(),
-        ));
-    }
     // Hybrid thinking models (Qwen3/Qwen3.5) emit a reasoning block before
     // the answer unless the assistant turn is pre-filled with an empty
-    // `<think>` block — their chat template does this when thinking is
+    // `<think>` block. Their chat template does this when thinking is
     // disabled, and we build ChatML by hand, so mirror it. Our tight
-    // max_new_tokens budget leaves no room for reasoning tokens. Detected
-    // from the vocabulary: on a thinking model "<think>" parses to a single
-    // special token (str_to_token tokenizes with parse_special), on Qwen2.5
-    // it splits into several text tokens.
-    let assistant_prefill = match model.str_to_token("<think>", llama_cpp_2::model::AddBos::Never) {
-        Ok(tokens) if tokens.len() == 1 => "<think>\n\n</think>\n\n",
-        _ => "",
-    };
-
-    let prompt = format!(
-        "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\n{}{}<|im_end|>\n<|im_start|>assistant\n{}",
-        system_prompt, if translating { "" } else { USER_PROMPT_PREFIX }, text, assistant_prefill
-    );
-
-    let ctx_params = LlamaContextParams::default()
-        .with_n_ctx(NonZeroU32::new(4096))
-        .with_n_batch(512)
-        .with_n_threads(constants::llm_threads())
-        .with_n_threads_batch(constants::llm_threads());
-
-    let mut ctx = model
-        .new_context(backend, ctx_params)
-        .map_err(inference_err("create LLM context"))?;
-
-    let tokens = model
-        .str_to_token(&prompt, llama_cpp_2::model::AddBos::Always)
-        .map_err(inference_err("tokenize prompt"))?;
-
-    let n_prompt = tokens.len();
-    let input_text_tokens = model
-        .str_to_token(text, llama_cpp_2::model::AddBos::Never)
-        .unwrap_or_default()
-        .len();
-    let max_new_tokens = if translating {
-        input_text_tokens.saturating_mul(3).saturating_add(128)
+    // max_new_tokens budget leaves no room for reasoning tokens.
+    let assistant_prefill = if model.is_thinking_model() {
+        "<think>\n\n</think>\n\n"
     } else {
-        ((input_text_tokens as f32) * 1.1 + 16.0) as usize
+        ""
     };
-    if n_prompt + max_new_tokens > 4096 {
-        return Err(CorrectionError::Inference(
-            "Text exceeds the model context budget".into(),
-        ));
-    }
-
-    log::debug!(
-        "Correction prompt: {} tokens, max new tokens: {}",
-        n_prompt,
-        max_new_tokens
-    );
-
-    let mut batch = LlamaBatch::new(512, 1);
-    for (chunk_index, chunk) in tokens.chunks(512).enumerate() {
-        if cancel.is_cancelled() {
-            return Err(CorrectionError::Inference(
-                "Text generation cancelled".into(),
-            ));
-        }
-        batch.clear();
-        for (offset, &token) in chunk.iter().enumerate() {
-            let position = chunk_index * 512 + offset;
-            batch
-                .add(token, position as i32, &[0], position == n_prompt - 1)
-                .map_err(inference_err("add token to batch"))?;
-        }
-        ctx.decode(&mut batch)
-            .map_err(inference_err("decode prompt batch"))?;
-    }
-
-    let mut sampler = LlamaSampler::chain_simple([LlamaSampler::temp(0.1), LlamaSampler::dist(42)]);
-
-    let mut output_bytes: Vec<u8> = Vec::new();
-    let mut finished = false;
-
-    for n_cur in (n_prompt..).take(max_new_tokens) {
-        if cancel.is_cancelled() {
-            return Err(CorrectionError::Inference(
-                "Text generation cancelled".into(),
-            ));
-        }
-        let new_token = sampler.sample(&ctx, batch.n_tokens() - 1);
-
-        if model.is_eog_token(new_token) {
-            finished = true;
-            break;
-        }
-
-        #[allow(deprecated)]
-        let piece = model
-            .token_to_bytes(new_token, Special::Plaintext)
-            .map_err(inference_err("decode generated token bytes"))?;
-        output_bytes.extend_from_slice(&piece);
-
-        batch.clear();
-        batch
-            .add(new_token, n_cur as i32, &[0], true)
-            .map_err(inference_err("add generated token to batch"))?;
-        ctx.decode(&mut batch)
-            .map_err(inference_err("decode generated token"))?;
-    }
-
+    let input_tokens = model.count_tokens(text);
+    let output = model.generate(
+        backend,
+        &Request {
+            prefix: &prompt_prefix(
+                system_prompt,
+                if translating { "" } else { USER_PROMPT_PREFIX },
+            ),
+            body: &format!("{text}<|im_end|>\n<|im_start|>assistant\n{assistant_prefill}"),
+            // Cleanup repeats most of its input. A translation doesn't.
+            draft_source: (!translating).then_some(text),
+            max_new_tokens: if translating {
+                input_tokens.saturating_mul(3).saturating_add(128)
+            } else {
+                ((input_tokens as f32) * 1.1 + 16.0) as usize
+            },
+        },
+        cancel,
+    )?;
     log::debug!("Local text generation took {:?}", start.elapsed());
-    if !finished {
-        return Err(CorrectionError::Inference(
-            "Text generation reached its output limit".into(),
-        ));
-    }
-    let output =
-        String::from_utf8(output_bytes).map_err(inference_err("decode generated UTF-8"))?;
     response::clean_response(&output)
         .ok_or_else(|| CorrectionError::Inference("Model returned no usable text".into()))
 }

@@ -6,12 +6,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use cpal::Stream;
 use llama_cpp_2::llama_backend::LlamaBackend;
-use llama_cpp_2::model::LlamaModel;
 use parking_lot::{Mutex, MutexGuard};
 
 use tokio::sync::mpsc;
 
 use crate::audio::AudioRingBuffer;
+use crate::correction::runtime::LanguageModel;
 use crate::frontmost_app::FrontmostApp;
 use crate::history::History;
 use crate::hotkey::FnKeyMonitorHandle;
@@ -107,10 +107,11 @@ pub struct AppState {
     pub history: Mutex<History>,
     /// User settings
     pub settings: Mutex<UserSettings>,
+    /// Loaded correction model for self-correction (expensive to create, reused).
+    /// Declared before `llama_backend` so it also drops first.
+    pub correction_model: Mutex<Option<LanguageModel>>,
     /// Llama backend (initialized once, shared across correction calls)
     pub llama_backend: Mutex<Option<LlamaBackend>>,
-    /// Loaded correction model for self-correction (expensive to create, reused)
-    pub correction_model: Mutex<Option<LlamaModel>>,
     /// Path to the currently loaded correction model
     pub current_correction_model_path: Mutex<Option<PathBuf>>,
     /// Current RMS amplitude, stored as f32 bits in an AtomicU32.
